@@ -5,15 +5,24 @@ const formats = new Map([["Basalt", "mc-basalt"], ["GGUF", "mc-gguf"], ["SafeTen
 const collator = new Intl.Collator("en", {numeric: true, sensitivity: "base"});
 const byName = (a, b) => collator.compare(a.name, b.name);
 const bySize = (a, b) => b.size - a.size || byName(a, b);
+const isLoaded = group => !stale && group.variants.some(m => m.loaded);
 const order = {
   variants: (a, b) => b.variants.length - a.variants.length || bySize(a, b),
+  fewest: (a, b) => a.variants.length - b.variants.length || bySize(a, b),
   size: bySize,
-  name: byName
+  small: (a, b) => a.size - b.size || byName(a, b),
+  name: byName,
+  reverse: (a, b) => byName(b, a),
+  loaded: (a, b) => Number(isLoaded(b)) - Number(isLoaded(a)) || bySize(a, b)
 };
 const gib = n => (n / 2 ** 30).toFixed(2);
 const count = (n, term) => n + " " + term + (n === 1 ? "" : "s");
 const expanded = new Set();
-let groups = [];
+const advanced = ["format", "quant", "load", "min", "max"];
+const filters = ["search", "family", ...advanced];
+const storageKey = "model-library.view.v1";
+const familyPrefixes = ["DeepSeek", "Qwen", "Mistral", "LFM", "HY-MT", "Inkling", "gpt-oss", "Llama"]
+  .map(label => [label, new RegExp("^" + label + "(?=\\d|\\s|$)", "i")]);
 let inventory;
 let stale = false;
 
@@ -31,26 +40,84 @@ function segment(item, total) {
   return bar;
 }
 
-function setInventory(models) {
+// A family groups related models without losing sizes, fine-tunes or file identities.
+function familyName(name) {
+  if (/^(?:Translate|Code|Pali)?Gemma(?=\d|\s|$)/i.test(name)) return "Gemma";
+  for (const [family, pattern] of familyPrefixes) {
+    if (pattern.test(name)) return family;
+  }
+  return name;
+}
+
+function groupBy(models, key) {
   const catalog = new Map();
-  const totals = new Map();
-  let total = 0;
   for (const m of models) {
-    if (!catalog.has(m.name)) catalog.set(m.name, {name: m.name, variants: [], size: 0});
-    const group = catalog.get(m.name);
+    const name = key(m);
+    if (!catalog.has(name)) catalog.set(name, {name, variants: [], size: 0});
+    const group = catalog.get(name);
     group.variants.push(m);
     group.size += m.size;
+  }
+  return [...catalog.values()].sort(order[get("sort").value]);
+}
+
+function setChoices(key, values, selected) {
+  const select = get(key);
+  const target = select.querySelector("optgroup") || select;
+  const choices = [...new Set(values)].sort(collator.compare);
+  // An absent choice stays removable while its files are temporarily missing.
+  const options = choices.map(value => new Option(value, value));
+  if (selected && !choices.includes(selected) && !(key === "family" && selected === "*")) {
+    options.push(new Option(selected + " (unavailable)", selected));
+  }
+  if (target === select) options.unshift(select.options[0]);
+  target.replaceChildren(...options);
+  select.value = selected;
+}
+
+function preferences() {
+  return Object.fromEntries([...filters, "sort"].map(key => [key, get(key).value]));
+}
+
+function restore() {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(storageKey));
+  } catch {
+    return;
+  }
+  for (const key of [...filters, "sort"]) {
+    const value = saved?.[key];
+    if (typeof value !== "string" || !value || value.length > 180) continue;
+    const control = get(key);
+    if (control.options && ![...control.options].some(o => o.value === value)) {
+      if (!["family", "format", "quant"].includes(key)) continue;
+      (control.querySelector("optgroup") || control).append(new Option(value, value));
+    }
+    control.value = value;
+  }
+}
+
+function setInventory(models) {
+  const state = preferences();
+  setChoices("family", models.map(m => familyName(m.name)), state.family);
+  setChoices("format", models.map(m => m.format), state.format);
+  setChoices("quant", models.map(m => m.quant || "Unknown"), state.quant);
+  const totals = new Map();
+  const names = new Set();
+  let total = 0;
+  for (const m of models) {
+    names.add(m.name);
     totals.set(m.format, (totals.get(m.format) || 0) + m.size);
     total += m.size;
   }
-  groups = [...catalog.values()];
-  for (const group of groups) group.variants.sort(bySize);
 
   const large = total >= 2 ** 40;
   const amount = large ? (total / 2 ** 40).toFixed(2) : gib(total);
   get("total").replaceChildren(node("strong", "", amount), large ? "TiB" : "GiB");
-  get("n").textContent = count(groups.length, "model");
-  get("variants").textContent = count(groups.length, "model") + " · " + count(models.length, "variant");
+  get("n").textContent = count(names.size, "model");
+  get("variants").textContent = count(names.size, "model") + " · " + count(models.length, "variant");
+  get("sort").disabled = names.size < 2;
   get("key").replaceChildren();
   get("meter").replaceChildren();
   const descriptions = [];
@@ -109,6 +176,7 @@ function variant(item, id) {
 }
 
 function card(group, id) {
+  group.variants.sort(bySize);
   const article = node("article", "mc-model-card");
   const head = node("div", "mc-card-top");
   const title = node("h3", "", group.name);
@@ -116,7 +184,7 @@ function card(group, id) {
   article.setAttribute("aria-labelledby", title.id);
   head.append(title);
   article.append(head);
-  if (!stale && group.variants.some(m => m.loaded)) article.classList.add("mc-live");
+  if (isLoaded(group)) article.classList.add("mc-live");
 
   if (group.variants.length > 1) {
     const sum = node("span", "mc-sum");
@@ -135,17 +203,37 @@ function card(group, id) {
   return article;
 }
 
+function familyBlock(family, id) {
+  const block = node("section", "mc-family-block");
+  const header = node("header", "mc-family-head");
+  const title = node("h3", "", family.name);
+  title.id = "mc-family-" + id;
+  block.setAttribute("aria-labelledby", title.id);
+  const models = groupBy(family.variants, m => m.name);
+  const info = count(models.length, "model") + " · " + count(family.variants.length, "variant");
+  header.append(title, node("span", "", info), node("strong", "", gib(family.size) + " GiB"));
+  const grid = node("div", "mc-family-grid");
+  models.forEach((model, i) => grid.append(card(model, id + "-" + i)));
+  block.append(header, grid);
+  return block;
+}
+
 function showLoaded() {
   const state = get("state");
   const loaded = get("cards").querySelectorAll(".mc-running");
+  const total = stale ? 0 : inventory.models.filter(m => m.loaded).length;
   const unknown = stale || inventory.models.some(m => m.loaded == null);
-  if (!loaded.length) {
+  if (!total) {
     state.className = unknown ? "mc-unknown" : "mc-idle";
     state.textContent = unknown ? "Status unknown" : "None loaded";
     return;
   }
   state.className = "";
-  const label = loaded.length + " loaded";
+  const label = total + " loaded" + (loaded.length < total ? " · " + loaded.length + " shown" : "");
+  if (!loaded.length) {
+    state.textContent = label;
+    return;
+  }
   const jump = node("button", "", label + " ›");
   jump.setAttribute("aria-label", label + (loaded.length > 1 ? ". Jump to next loaded variant" : ". Jump to loaded variant"));
   let next = 0;
@@ -158,12 +246,61 @@ function showLoaded() {
   state.replaceChildren(jump);
 }
 
+function matching(state) {
+  const query = state.search.trim().toLowerCase();
+  return inventory.models.filter(m => {
+    if (state.family && state.family !== "*" && state.family !== familyName(m.name)) return false;
+    if (state.format && state.format !== m.format) return false;
+    if (state.quant && state.quant !== (m.quant || "Unknown")) return false;
+    const load = stale || m.loaded == null ? "unknown" : m.loaded ? "loaded" : "unloaded";
+    if (state.load && state.load !== load) return false;
+    // Compare the displayed GiB values so an exact size typed from a row matches.
+    const size = Number(gib(m.size));
+    if (state.min && size < Number(state.min)) return false;
+    if (state.max && size > Number(state.max)) return false;
+    return !query || m.name.toLowerCase().includes(query) ||
+      m.files.some(f => f.path.toLowerCase().includes(query));
+  });
+}
+
+function showFilters(state, matches, groups) {
+  const active = advanced.filter(key => state[key]);
+  get("filter-count").hidden = !active.length;
+  get("filter-count").textContent = active.length;
+  get("results").hidden = !filters.some(key => state[key]);
+  const n = new Set(matches.map(m => m.name)).size;
+  const families = state.family === "*" ? groups.length + (groups.length === 1 ? " family · " : " families · ") : "";
+  const total = new Set(inventory.models.map(m => m.name)).size;
+  get("matches").textContent = families + n + " of " + count(total, "model") +
+    " · " + matches.length + " of " + count(inventory.models.length, "variant");
+  get("chips").replaceChildren(...active.map(key => {
+    const field = get(key);
+    const label = field.options ? field.selectedOptions[0].textContent :
+      (key === "min" ? "≥ " : "≤ ") + field.value + " GiB";
+    const chip = node("button", "mc-chip", label + " ×");
+    chip.type = "button";
+    chip.setAttribute("aria-label", "Remove " + label);
+    chip.onclick = () => {
+      field.value = "";
+      update();
+      get("filters").focus({preventScroll: true});
+    };
+    return chip;
+  }));
+}
+
 function draw() {
   const focusPath = document.activeElement.dataset.path;
-  groups.sort(order[get("sort").value]);
-  get("cards").replaceChildren(...groups.map(card));
-  get("empty").hidden = groups.length > 0;
-  get("sort").disabled = groups.length < 2;
+  const state = preferences();
+  const invalid = !get("min").validity.valid || !get("max").validity.valid ||
+    (state.max !== "" && Number(state.min) > Number(state.max));
+  const matches = invalid ? [] : matching(state);
+  const groups = groupBy(matches, m => state.family ? familyName(m.name) : m.name);
+  get("cards").replaceChildren(...groups.map(state.family ? familyBlock : card));
+  get("empty").hidden = matches.length > 0;
+  get("empty").textContent = invalid ? "Use a nonnegative minimum no larger than the maximum." :
+    inventory.models.length ? "No variants match these filters." : "No downloaded models found";
+  showFilters(state, matches, groups);
   showLoaded();
   if (focusPath) {
     const buttons = get("cards").querySelectorAll(".mc-vbtn");
@@ -171,7 +308,27 @@ function draw() {
   }
 }
 
-get("sort").onchange = draw;
+function update() {
+  draw();
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(preferences()));
+  } catch {
+    // Filtering still works when browser storage is disabled.
+  }
+}
+
+restore();
+for (const key of [...filters, "sort"]) get(key).oninput = update;
+get("filters").onclick = () => {
+  const panel = get("advanced");
+  panel.hidden = !panel.hidden;
+  get("filters").setAttribute("aria-expanded", String(!panel.hidden));
+};
+get("clear").onclick = () => {
+  for (const key of filters) get(key).value = "";
+  update();
+  get("search").focus({preventScroll: true});
+};
 
 function status(label, message) {
   get("status").className = "mc-status " + (stale ? "mc-stale" : "mc-fresh");

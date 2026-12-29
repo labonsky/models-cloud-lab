@@ -38,10 +38,58 @@
         <label class="mc-order">Sort by
           <select aria-label="Sort models" id="mc-sort">
             <option value="size">Largest first</option>
+            <option value="small">Smallest first</option>
             <option value="variants">Most variants</option>
+            <option value="fewest">Fewest variants</option>
             <option value="name">Name A–Z</option>
+            <option value="reverse">Name Z–A</option>
+            <option value="loaded">Loaded first</option>
           </select>
         </label>
+      </div>
+      <div class="mc-tools" role="search" aria-label="Filter models">
+        <label class="mc-search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+          </svg>
+          <input type="search" id="mc-search" maxlength="180" aria-label="Search models or filenames" placeholder="Search models or filenames" autocomplete="off">
+        </label>
+        <label class="mc-family">Model family
+          <select id="mc-family" aria-label="Model family">
+            <option value="">All families</option>
+            <option value="*">Group by family</option>
+            <optgroup label="Model families"></optgroup>
+          </select>
+        </label>
+        <button type="button" id="mc-filters" aria-expanded="false" aria-controls="mc-advanced">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M2 7h4m6 0h10M2 17h10m6 0h4"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+          </svg>
+          Filters<span id="mc-filter-count" hidden></span>
+        </button>
+      </div>
+      <div id="mc-advanced" hidden>
+        <label>Format<select id="mc-format"><option value="">All formats</option></select></label>
+        <label>Quantization<select id="mc-quant"><option value="">All quants</option></select></label>
+        <label>Load status
+          <select id="mc-load">
+            <option value="">Any status</option>
+            <option value="loaded">Loaded</option>
+            <option value="unloaded">Not loaded</option>
+            <option value="unknown">Unknown</option>
+          </select>
+        </label>
+        <fieldset>
+          <legend>Variant size (GiB)</legend>
+          <input type="number" id="mc-min" aria-label="Minimum variant size in GiB" min="0" step="any" placeholder="Min">
+          <span aria-hidden="true">–</span>
+          <input type="number" id="mc-max" aria-label="Maximum variant size in GiB" min="0" step="any" placeholder="Max">
+        </fieldset>
+      </div>
+      <div id="mc-results" hidden>
+        <span id="mc-matches" role="status"></span>
+        <div id="mc-chips"></div>
+        <button id="mc-clear" type="button">Clear all</button>
       </div>
       <div class="mc-grid" id="mc-cards"></div>
       <p id="mc-empty" hidden>No downloaded models found</p>
