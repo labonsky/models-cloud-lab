@@ -1,2 +1,7 @@
 # models-cloud-lab
-Read-only model library for Debian 13 with Basalt, GGUF, SafeTensors and Tailscale Serve
+
+Read-only model library for Debian 13. One card per model shows formats, quantizations, file sizes and the loaded variant. Refreshes every ten seconds.
+
+- Run `bash install.sh` as the regular lab user with sudo and Tailscale HTTPS enabled.
+- Run `python3 -m unittest` for offline tests.
+- [Installation, detection limits and rollback](https://labonsky.com/local-ai/model-library)
