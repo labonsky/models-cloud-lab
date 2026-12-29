@@ -20,6 +20,7 @@ const count = (n, term) => n + " " + term + (n === 1 ? "" : "s");
 const expanded = new Set();
 const advanced = ["format", "quant", "load", "min", "max"];
 const filters = ["search", "family", ...advanced];
+const isFamilyFilter = value => value !== "*" && value !== "flat";
 const storageKey = "model-library.view.v1";
 const familyPrefixes = ["DeepSeek", "Qwen", "Mistral", "LFM", "HY-MT", "Inkling", "gpt-oss", "Llama"]
   .map(label => [label, new RegExp("^" + label + "(?=\\d|\\s|$)", "i")]);
@@ -67,7 +68,7 @@ function setChoices(key, values, selected) {
   const choices = [...new Set(values)].sort(collator.compare);
   // An absent choice stays removable while its files are temporarily missing.
   const options = choices.map(value => new Option(value, value));
-  if (selected && !choices.includes(selected) && !(key === "family" && selected === "*")) {
+  if (selected && !choices.includes(selected) && (key !== "family" || isFamilyFilter(selected))) {
     options.push(new Option(selected + " (unavailable)", selected));
   }
   if (target === select) options.unshift(select.options[0]);
@@ -249,7 +250,7 @@ function showLoaded() {
 function matching(state) {
   const query = state.search.trim().toLowerCase();
   return inventory.models.filter(m => {
-    if (state.family && state.family !== "*" && state.family !== familyName(m.name)) return false;
+    if (isFamilyFilter(state.family) && state.family !== familyName(m.name)) return false;
     if (state.format && state.format !== m.format) return false;
     if (state.quant && state.quant !== (m.quant || "Unknown")) return false;
     const load = stale || m.loaded == null ? "unknown" : m.loaded ? "loaded" : "unloaded";
@@ -267,7 +268,7 @@ function showFilters(state, matches, groups) {
   const active = advanced.filter(key => state[key]);
   get("filter-count").hidden = !active.length;
   get("filter-count").textContent = active.length;
-  get("results").hidden = !filters.some(key => state[key]);
+  get("results").hidden = !state.search && !active.length && !isFamilyFilter(state.family);
   const n = new Set(matches.map(m => m.name)).size;
   const families = state.family === "*" ? groups.length + (groups.length === 1 ? " family · " : " families · ") : "";
   const total = new Set(inventory.models.map(m => m.name)).size;
@@ -295,8 +296,9 @@ function draw() {
   const invalid = !get("min").validity.valid || !get("max").validity.valid ||
     (state.max !== "" && Number(state.min) > Number(state.max));
   const matches = invalid ? [] : matching(state);
-  const groups = groupBy(matches, m => state.family ? familyName(m.name) : m.name);
-  get("cards").replaceChildren(...groups.map(state.family ? familyBlock : card));
+  const grouped = state.family !== "flat";
+  const groups = groupBy(matches, m => grouped ? familyName(m.name) : m.name);
+  get("cards").replaceChildren(...groups.map(grouped ? familyBlock : card));
   get("empty").hidden = matches.length > 0;
   get("empty").textContent = invalid ? "Use a nonnegative minimum no larger than the maximum." :
     inventory.models.length ? "No variants match these filters." : "No downloaded models found";
@@ -325,7 +327,8 @@ get("filters").onclick = () => {
   get("filters").setAttribute("aria-expanded", String(!panel.hidden));
 };
 get("clear").onclick = () => {
-  for (const key of filters) get(key).value = "";
+  for (const key of ["search", ...advanced]) get(key).value = "";
+  if (isFamilyFilter(get("family").value)) get("family").value = "*";
   update();
   get("search").focus({preventScroll: true});
 };
