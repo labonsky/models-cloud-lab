@@ -1,7 +1,6 @@
 "use strict";
 
 const get = id => document.getElementById("mc-" + id);
-const pageSize = 6;
 const formats = new Map([["Basalt", "mc-basalt"], ["GGUF", "mc-gguf"], ["SafeTensors", "mc-safe"]]);
 const collator = new Intl.Collator("en", {numeric: true, sensitivity: "base"});
 const byName = (a, b) => collator.compare(a.name, b.name);
@@ -14,7 +13,6 @@ const order = {
 const gib = n => (n / 2 ** 30).toFixed(2);
 const count = (n, term) => n + " " + term + (n === 1 ? "" : "s");
 const expanded = new Set();
-let page = 0;
 let groups = [];
 let inventory;
 let stale = false;
@@ -139,64 +137,41 @@ function card(group, id) {
 
 function showLoaded() {
   const state = get("state");
-  const loaded = stale ? [] : inventory.models.filter(m => m.loaded);
+  const loaded = get("cards").querySelectorAll(".mc-running");
   const unknown = stale || inventory.models.some(m => m.loaded == null);
-  const pages = new Set();
-  groups.forEach((group, i) => {
-    if (group.variants.some(m => m.loaded)) pages.add(Math.floor(i / pageSize));
-  });
-  const label = loaded.length ? loaded.length + " loaded" : unknown ? "Status unknown" : "None loaded";
-  state.className = loaded.length ? "" : unknown ? "mc-unknown" : "mc-idle";
-  if (loaded.length && (pages.size > 1 || !pages.has(page))) {
-    const jump = node("button", "", label + " ›");
-    jump.setAttribute("aria-label", label + ". Show next page with a loaded model");
-    jump.onclick = () => {
-      draw([...pages].find(n => n > page) ?? [...pages][0]);
-      get("cards").querySelector(".mc-running").focus();
-    };
-    state.replaceChildren(jump);
-  } else {
-    state.textContent = label;
+  if (!loaded.length) {
+    state.className = unknown ? "mc-unknown" : "mc-idle";
+    state.textContent = unknown ? "Status unknown" : "None loaded";
+    return;
   }
+  state.className = "";
+  const label = loaded.length + " loaded";
+  const jump = node("button", "", label + " ›");
+  jump.setAttribute("aria-label", label + (loaded.length > 1 ? ". Jump to next loaded variant" : ". Jump to loaded variant"));
+  let next = 0;
+  jump.onclick = () => {
+    const target = loaded[next];
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "center"});
+    next = (next + 1) % loaded.length;
+  };
+  state.replaceChildren(jump);
 }
 
-function draw(next = page) {
+function draw() {
   const focusPath = document.activeElement.dataset.path;
-  const n = groups.length;
-  const pages = Math.ceil(n / pageSize);
-  page = Math.max(0, Math.min(next, pages - 1));
-  const start = page * pageSize;
-  const end = Math.min(start + pageSize, n);
   groups.sort(order[get("sort").value]);
-  get("cards").replaceChildren(...groups.slice(start, end).map(card));
+  get("cards").replaceChildren(...groups.map(card));
+  get("empty").hidden = groups.length > 0;
+  get("sort").disabled = groups.length < 2;
   showLoaded();
-
-  get("count").textContent = n ? (start + 1) + "–" + end + " of " + count(n, "model") : "No downloaded models found";
-  get("sort").disabled = n < 2;
-  get("pages").parentElement.hidden = pages < 2;
-  get("prev").disabled = page === 0;
-  get("next").disabled = page >= pages - 1;
-  get("pages").replaceChildren();
-  const first = Math.max(0, Math.min(page - 2, pages - 5));
-  for (let i = first; i < Math.min(pages, first + 5); i++) {
-    const b = node("button", "", i + 1);
-    b.setAttribute("aria-label", "Page " + (i + 1));
-    if (i === page) b.setAttribute("aria-current", "page");
-    b.onclick = () => {
-      draw(i);
-      get("pages").querySelector("[aria-current]").focus({preventScroll: true});
-    };
-    get("pages").append(b);
-  }
   if (focusPath) {
     const buttons = get("cards").querySelectorAll(".mc-vbtn");
     [...buttons].find(b => b.dataset.path === focusPath)?.focus({preventScroll: true});
   }
 }
 
-get("sort").onchange = () => draw(0);
-get("prev").onclick = () => draw(page - 1);
-get("next").onclick = () => draw(page + 1);
+get("sort").onchange = draw;
 
 function status(label, message) {
   get("status").className = "mc-status " + (stale ? "mc-stale" : "mc-fresh");
