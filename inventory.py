@@ -16,7 +16,8 @@ HELPER = re.compile(
 SHARD = re.compile(r"(.+)-(\d+)-of-(\d+)$")
 SUFFIX = re.compile(
     r"[._-]((?:UD-)?(?:I?Q\d[A-Z0-9_]*|TQ\d[A-Z0-9_]*)|"
-    r"(?:STQ-)?\d+(?:\.\d+)?bpw|(?:QUASAR-)?(?:MXFP|NVFP|BF|FP|F)\d+(?:-(?:F|MX)\d+)?)$",
+    r"(?:STQ-)?\d+(?:\.\d+)?bpw(?:-Attn\d+(?:\.\d+)?)?|"
+    r"(?:QUASAR-)?(?:MXFP|NVFP|BF|FP|F)\d+(?:-(?:F\d+|MX\d+|DQ\d+(?:_K)?))?)$",
     re.I,
 )
 MAX_METADATA = 16 * 1024 * 1024
@@ -29,7 +30,8 @@ def _label(stem):
     if suffix:
         stem = stem[:suffix.start()]
         quant = suffix[1].upper().replace("BPW", " bpw").replace("STQ-", "STQ ")
-        quant = re.sub(r"-(?=(?:F|MX)\d+$)", " + ", quant)
+        quant = quant.replace("-ATTN", " / Attn ")
+        quant = re.sub(r"-(?=(?:F|MX|DQ)\d)", " + ", quant)
     stem = re.sub(r"(-Flash)-\d{4}$", r"\1", stem)
     stem = re.sub(r"^translategemma[-_]?", "TranslateGemma ", stem, flags=re.I)
     stem = re.sub(r"^gemma[-_]?", "Gemma ", stem, flags=re.I)
@@ -82,8 +84,9 @@ def _basalt(first, files):
         return None
     stem = first.stem
     paths = [first]
-    if version == 3:
-        if not stem.endswith("-01") or not extra:
+    # Version 3 can also describe a single file with no part table.
+    if extra:
+        if not stem.endswith("-01"):
             return None
         stem = stem[:-3]
         for i in range(1, extra + 1):
@@ -97,13 +100,13 @@ def _basalt(first, files):
                 return None
             paths.append(part)
     name, quant = _label(stem)
-    if quant == "Unknown":
-        for i in range(count):
-            key, offset, length, index = struct.unpack_from("<64sQQ32xB", header, 64 + 128 * i)
-            if key.rstrip(b"\0") == b"meta":
-                part = paths[index]
-                quant = _expert_format(part, offset, length, files[part].st_mtime_ns)
-                break
+    for i in range(count):
+        key, offset, length, index = struct.unpack_from("<64sQQ32xB", header, 64 + 128 * i)
+        if index > extra:
+            return None
+        if quant == "Unknown" and key.rstrip(b"\0") == b"meta":
+            part = paths[index]
+            quant = _expert_format(part, offset, length, files[part].st_mtime_ns)
     return name, quant, paths
 
 
