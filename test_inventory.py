@@ -15,11 +15,13 @@ def safe(dtype="BF16"):
     return struct.pack("<Q", len(header)) + header + bytes(4)
 
 
-def basalt(index=0, extra=0, pack=b"X" * 32):
+def basalt(index=0, extra=0, pack=b"X" * 32, *, version=None):
+    if version is None:
+        version = 3 if extra else 2
     head = bytearray(65536)
     meta = json.dumps({"checkpoint": {"experts": {"format": "mxfp4"}}}).encode()
     size = len(head) + len(meta)
-    struct.pack_into("<8sIIQBB6x32s", head, 0, b"BASALTMF", 3 if extra else 2,
+    struct.pack_into("<8sIIQBB6x32s", head, 0, b"BASALTMF", version,
                      1, size, index, extra, pack)
     struct.pack_into("<64sQQ32xB", head, 64, b"meta", len(head), len(meta), extra)
     if extra and not index:
@@ -59,6 +61,42 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(scan(self.root), [])
         self.write("Flash-02.basalt", basalt(1, 1, b"Y" * 32))
         self.assertEqual(scan(self.root), [])
+
+    def test_basalt_v3_single_file_shares_card_with_v2(self):
+        base = "Qwen4-35B-A3B"
+        self.write(base + "-UD-Q5_K_XL.basalt", basalt())
+        self.write(base + "-UD-Q6_K_XL.basalt", basalt(version=3))
+        q5, q6 = scan(self.root)
+        self.assertEqual(q6["name"], q5["name"])
+        self.assertEqual((q6["name"], q6["quant"]), ("Qwen4 35B A3B", "UD-Q6_K_XL"))
+        self.assertEqual(len(q6["files"]), 1)
+
+    def test_basalt_rejects_inconsistent_part_headers(self):
+        invalid = basalt(version=3)
+        struct.pack_into("<B", invalid, 64 + 112, 1)  # No second part for this section.
+        self.write("Foo-Q6_K.basalt", invalid)
+        self.write("Bar-01.basalt", basalt(extra=1, version=2))
+        self.write("Bar-02.basalt", basalt(1, 1, version=2))
+        self.write("Baz.basalt", basalt(extra=1))
+        self.write("Truncated-Q6_K.basalt", basalt(version=3)[:-1])
+        self.assertEqual(scan(self.root), [])
+
+    def test_compound_quantizations_are_not_part_of_the_model_name(self):
+        cases = [
+            ("Inkling-2-Mini", "NVFP4-DQ8", "NVFP4 + DQ8"),
+            ("Qwen3.8-FN", "NVFP4-DQ6_K", "NVFP4 + DQ6_K"),
+            ("Qwen3.8-FN", "NVFP4-DQ8", "NVFP4 + DQ8"),
+            ("Muse-Glimmer-1.5-30B", "STQ-3.50bpw-Attn4.00", "STQ 3.50 bpw / Attn 4.00"),
+            ("Gemma", "NVFP4-F8", "NVFP4 + F8"),
+            ("Inkling-2-Mini", "NVFP4-MX8", "NVFP4 + MX8"),
+            ("Qwen3.8-27B", "QUASAR-NVFP4", "QUASAR-NVFP4"),
+        ]
+        for base, suffix, _ in cases:
+            self.write(f"{base}-{suffix}.basalt", basalt())
+        self.assertCountEqual(
+            [(row["name"], row["quant"]) for row in scan(self.root)],
+            [(base.replace("-", " "), label) for base, _, label in cases],
+        )
 
     def test_group_across_formats_but_preserve_fine_tune(self):
         self.write("a/Foo-35B-Abliterated-Q4_K_M.gguf", GGUF)
