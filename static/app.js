@@ -135,9 +135,42 @@ function setInventory(models) {
   get("meter").setAttribute("aria-label", descriptions.join(", ") || "No model weights");
 }
 
+// Missing means a finished scan did not find this copy. Unknown includes offline storage.
+function locationCounts() {
+  const box = get("copies");
+  const rows = inventory.models;
+  box.hidden = !rows.length;
+  box.replaceChildren(node("span", "", "Available variants"));
+  for (const tier of ["LAB", "Warm", "Cold"]) {
+    const known = !stale && !rows.some(row => row.locations?.[tier] == null);
+    const value = known ? rows.filter(row => row.locations[tier]).length : "?";
+    const cell = node("span", known ? "" : "mc-unknown", tier + " ");
+    cell.append(node("strong", "", String(value)));
+    if (!known) cell.setAttribute("aria-label", tier + " unknown");
+    box.append(cell);
+  }
+}
+
+function locations(item) {
+  const list = node("span", "mc-locations");
+  for (const [name, found] of Object.entries(item.locations || {})) {
+    const present = stale ? null : found;
+    const [style, sign, text] = present ? ["", "✓", "available"] :
+      present === false ? ["mc-missing", "–", "missing"] : ["mc-unknown", "?", "unknown or offline"];
+    const label = node("span", style);
+    label.title = name + ": " + text;
+    const mark = node("span", "", " " + sign);
+    mark.setAttribute("aria-hidden", "true");
+    label.append(name, mark, node("span", "mc-sr", " " + text));
+    list.append(label);
+  }
+  return list;
+}
+
 function variant(item, id) {
   const status = stale ? null : item.loaded;
-  const path = item.files[0].path;
+  // Copies with the same path but different sizes are separate variants.
+  const key = JSON.stringify([item.format, item.files]);
   const box = node("div", "mc-v");
   const button = node("button", "mc-vbtn");
   const files = node("div", "mc-files");
@@ -147,7 +180,7 @@ function variant(item, id) {
     row.append(node("code", "", file.path), node("span", "", gib(file.size) + " GiB"));
     files.append(row);
   }
-  button.dataset.path = path;
+  button.dataset.key = key;
   button.setAttribute("aria-controls", files.id);
   button.append(node("span", "mc-kind " + formats.get(item.format), item.format),
                 node("span", "mc-tag", item.quant || "Unknown"));
@@ -163,14 +196,14 @@ function variant(item, id) {
   amount.append(node("span", "", " GiB"));
   const arrow = node("i", "", "›");
   arrow.setAttribute("aria-hidden", "true");
-  button.append(amount, arrow);
+  button.append(amount, arrow, locations(item));
   function open(visible) {
     button.setAttribute("aria-expanded", String(visible));
     files.hidden = !visible;
-    if (visible) expanded.add(path);
-    else expanded.delete(path);
+    if (visible) expanded.add(key);
+    else expanded.delete(key);
   }
-  open(expanded.has(path));
+  open(expanded.has(key));
   button.onclick = () => open(files.hidden);
   box.append(button, files);
   return box;
@@ -291,7 +324,7 @@ function showFilters(state, matches, groups) {
 }
 
 function draw() {
-  const focusPath = document.activeElement.dataset.path;
+  const focusKey = document.activeElement.dataset.key;
   const state = preferences();
   const invalid = !get("min").validity.valid || !get("max").validity.valid ||
     (state.max !== "" && Number(state.min) > Number(state.max));
@@ -301,12 +334,13 @@ function draw() {
   get("cards").replaceChildren(...groups.map(grouped ? familyBlock : card));
   get("empty").hidden = matches.length > 0;
   get("empty").textContent = invalid ? "Use a nonnegative minimum no larger than the maximum." :
-    inventory.models.length ? "No variants match these filters." : "No downloaded models found";
+    inventory.models.length ? "No variants match these filters." : "No models found";
   showFilters(state, matches, groups);
   showLoaded();
-  if (focusPath) {
+  locationCounts();
+  if (focusKey) {
     const buttons = get("cards").querySelectorAll(".mc-vbtn");
-    [...buttons].find(b => b.dataset.path === focusPath)?.focus({preventScroll: true});
+    [...buttons].find(b => b.dataset.key === focusKey)?.focus({preventScroll: true});
   }
 }
 
@@ -364,7 +398,7 @@ async function refresh() {
     stale = true;
     if (inventory) draw();
     status(inventory ? "Stale" : "Offline", inventory
-      ? "Refresh failed. Showing the last inventory with load status unavailable. Retrying automatically."
+      ? "Refresh failed. Showing the last inventory with load status and locations unknown. Retrying automatically."
       : "Inventory unavailable. Retrying automatically.");
   }
 }

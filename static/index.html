@@ -25,16 +25,17 @@
     <section class="mc-capacity" aria-label="Storage by model format" hidden>
       <div class="mc-titleline">
         <div class="mc-total" id="mc-total"></div>
-        <span class="mc-note">Model weights</span>
+        <span class="mc-note">Unique model weights</span>
         <span class="mc-summary" id="mc-variants"></span>
         <div id="mc-state" aria-live="polite"></div>
       </div>
       <div class="mc-meter" id="mc-meter" role="img"></div>
       <div class="mc-key" id="mc-key"></div>
+      <div id="mc-copies" hidden></div>
     </section>
     <section class="mc-list" aria-labelledby="mc-title" hidden>
       <div class="mc-sortline">
-        <h2 id="mc-title"><span class="mc-long">Downloaded models</span><span class="mc-short" id="mc-n"></span></h2>
+        <h2 id="mc-title"><span class="mc-long">Models</span><span class="mc-short" id="mc-n"></span></h2>
         <label class="mc-order">Sort by
           <select aria-label="Sort models" id="mc-sort">
             <option value="size">Largest first</option>
@@ -92,10 +93,10 @@
         <button id="mc-clear" type="button">Clear all</button>
       </div>
       <div class="mc-grid" id="mc-cards"></div>
-      <p id="mc-empty" hidden>No downloaded models found</p>
+      <p id="mc-empty" hidden>No models found</p>
     </section>
     <footer class="mc-tail">
-      <span>Refresh every 10 seconds</span>
+      <span>LAB every 10 seconds · NAS about once a minute while open</span>
       <time id="mc-time"></time>
     </footer>
   </main>

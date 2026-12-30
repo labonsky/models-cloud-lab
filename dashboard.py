@@ -2,8 +2,11 @@
 
 import http.client
 import json
+import logging
 import os
 import socket
+import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +23,107 @@ ASSETS = {
 }
 PORT = 28443
 BASALT_GROUP = "/system.slice/basalt-cloud-lab.service"
+POLL, EXPIRY = 60, 120  # Minimum interval and maximum trusted age, in seconds.
+
+
+def mount_id(fd):
+    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+        key, _, value = line.partition(":")
+        if key == "mnt_id":
+            return value.strip()
+    raise OSError("mount ID unavailable")
+
+
+def check_export(mountinfo, mount, root):
+    """Reject local directories, the autofs placeholder and unrelated exports."""
+    for line in mountinfo.splitlines():
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        if not fields or fields[0] != mount:
+            continue
+        kind, source = right.split()[:2]
+        if (kind == "nfs4" and fields[4] == str(root)
+                and source.endswith(":/mnt/user/" + root.name)):
+            return
+        break
+    raise OSError("expected NFS4 export is not mounted")
+
+
+def scan_nfs(root):
+    # Opening the directory triggers an automount, stat does not. The open descriptor
+    # also keeps the mount and its ID in place while scanning.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        mount = mount_id(fd)
+        check_export(Path("/proc/self/mountinfo").read_text(errors="replace"), mount, root)
+        models = scan(root)
+        again = os.open(root, flags)
+        try:
+            if mount_id(again) != mount:
+                raise OSError("mount changed during the scan")
+        finally:
+            os.close(again)
+        return models
+    finally:
+        os.close(fd)
+
+
+class Tier:
+    """Remote copies, scanned by one thread. Requests only read the last result."""
+
+    def __init__(self, name, root):
+        self.name, self.root = name, Path(root)
+        self.requested = threading.Event()
+        self.state = [], None  # Last seen models, start time of the scan if still trusted.
+        self.problem = None
+
+    def poll(self):
+        started = time.monotonic()
+        try:
+            self.state = scan_nfs(self.root), started
+            self.problem = None
+            return True
+        except Exception as exc:  # The only poller of this tier must survive any scan error.
+            self.state = self.state[0], None
+            problem = f"{type(exc).__name__}: {exc}"
+            if problem != self.problem:
+                logging.warning("%s storage unknown. %s", self.name, problem)
+            self.problem = problem
+            return False
+
+    def run(self):
+        # No requests means no scans. A blocked hard mount occupies just this worker.
+        due = 0
+        while self.requested.wait():
+            self.requested.clear()
+            if time.monotonic() >= due:
+                self.poll()
+                due = time.monotonic() + POLL
+
+    def current(self):
+        self.requested.set()
+        models, scanned = self.state
+        return models, scanned is not None and time.monotonic() - scanned < EXPIRY
+
+
+TIERS = [Tier("Warm", "/mnt/nas/models-warm"), Tier("Cold", "/mnt/nas/models")]
+
+
+def combine(local, tiers):
+    """List each variant once. Locations are True, False for missing or None for unknown."""
+    sources = [("LAB", local, True)] + [(tier.name, *tier.current()) for tier in tiers]
+    merged, labels = {}, {}
+    for name, models, known in sources:
+        for model in models:
+            key = model["format"], tuple((f["path"], f["size"]) for f in model["files"])
+            if key not in merged:
+                merged[key] = {"loaded": False, **model,
+                               "name": labels.setdefault(model["name"].casefold(), model["name"]),
+                               "locations": {n: False if k else None for n, _, k in sources}}
+            if known:
+                merged[key]["locations"][name] = True
+    return list(merged.values())
 
 
 def health():
@@ -90,7 +194,7 @@ def snapshot():
                 for model in models:
                     if model["format"] == "Basalt" and not model["loaded"]:
                         model["loaded"] = None
-    return {"host": socket.gethostname(), "models": models, "warning": warning,
+    return {"host": socket.gethostname(), "models": combine(models, TIERS), "warning": warning,
             "scanned_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
@@ -137,4 +241,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+        for remote in TIERS:
+            threading.Thread(target=remote.run, name=remote.name, daemon=True).start()
         server.serve_forever()

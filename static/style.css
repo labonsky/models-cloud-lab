@@ -264,6 +264,27 @@ input::placeholder { color: var(--low) }
 .mc-amount span { font-weight: 400; color: var(--dim); font-size: 12px }
 .mc-vbtn i { grid-column: 5 }
 .mc-vbtn[aria-expanded=true] i { transform: rotate(90deg) }
+#mc-copies:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 18px;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  color: var(--dim);
+  font-size: 12px;
+}
+#mc-copies span { white-space: nowrap }
+#mc-copies span:first-child { margin-right: auto }
+#mc-copies strong { color: var(--ink); font-variant-numeric: tabular-nums }
+@media (max-width: 470px) {
+  #mc-copies span:first-child { flex-basis: 100% }
+  #mc-copies:not([hidden]) { justify-content: space-between }
+}
+.mc-locations { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11.5px; color: var(--active) }
+.mc-locations > span { position: relative; white-space: nowrap }
+.mc-missing { color: var(--low) }
+.mc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .mc-files { border-radius: 7px; background: var(--wash); padding: 10px; margin: 3px 0 4px }
 .mc-file { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 12px; align-items: baseline }
 .mc-file + .mc-file { margin-top: 7px }

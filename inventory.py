@@ -66,7 +66,7 @@ def _safetensors(path, size, mtime):
     return dtypes
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=256)
 def _expert_format(path, offset, length, mtime):
     metadata = json.loads(_read(path, length, offset))
     experts = metadata.get("checkpoint", {}).get("experts")
@@ -146,18 +146,22 @@ def scan(root: Path) -> list[dict]:
     if not stat.S_ISDIR(root.lstat().st_mode):
         raise NotADirectoryError(root)
     files = {}
-    for folder, dirs, names in os.walk(root, onerror=_raise):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for filename in names:
-            path = Path(folder, filename)
-            if (path.suffix.lower() not in FORMATS or filename.startswith(".")
-                    or HELPER.search(path.stem)):
+    folders = [root]
+    while folders:
+        folder = folders.pop()
+        # Skip hidden staging trees and never follow a directory symlink.
+        for filename in os.listdir(folder):
+            if filename.startswith("."):
                 continue
+            path = folder / filename
             try:
                 info = path.lstat()
             except FileNotFoundError:
                 continue
-            if stat.S_ISREG(info.st_mode) and info.st_size:
+            if stat.S_ISDIR(info.st_mode):
+                folders.append(path)
+            elif (stat.S_ISREG(info.st_mode) and info.st_size
+                    and path.suffix.lower() in FORMATS and not HELPER.search(path.stem)):
                 files[path] = info
     result = []
     labels = {}
@@ -175,7 +179,3 @@ def scan(root: Path) -> list[dict]:
                                format=FORMATS[first.suffix.lower()], quant=quant,
                                size=sum(f["size"] for f in members), files=members))
     return result
-
-
-def _raise(error):
-    raise error

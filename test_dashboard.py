@@ -7,14 +7,141 @@ from pathlib import Path
 from unittest.mock import patch
 
 import dashboard
+from test_inventory import GGUF
+
+
+def model(*paths, name="A", kind="Basalt", size=1):
+    return {"name": name, "format": kind, "files": [{"path": p, "size": size} for p in paths]}
 
 
 def inventory():
-    return [
-        {"format": "Basalt", "files": [{"path": "A-01.basalt"}, {"path": "A-02.basalt"}]},
-        {"format": "Basalt", "files": [{"path": "A-STQ.basalt"}]},
-        {"format": "GGUF", "files": [{"path": "sub/B.gguf"}]},
-    ]
+    return [model("A-01.basalt", "A-02.basalt"), model("A-STQ.basalt"),
+            model("sub/B.gguf", name="B", kind="GGUF")]
+
+
+def tier(name, models=(), age=0):
+    result = dashboard.Tier(name, "/mnt/nas/models")
+    result.state = list(models), None if age is None else dashboard.time.monotonic() - age
+    return result
+
+
+class TierTest(unittest.TestCase):
+    def test_same_copies_count_once_and_remote_only_is_listed(self):
+        local = [dict(model("x.gguf", name="Foo Fine"), loaded=True)]
+        warm = tier("Warm", [model("x.gguf", name="Foo Fine"), model("y.gguf", name="Foo fine")])
+        cold = tier("Cold", [model("y.gguf"), model("x.gguf", size=2), model("x.gguf", kind="GGUF")])
+        rows = dashboard.combine(local, [warm, cold])
+        self.assertEqual([list(row["locations"].values()) for row in rows],
+                         [[True, True, False], [False, True, True],
+                          [False, False, True], [False, False, True]])
+        self.assertEqual(list(rows[0]["locations"]), ["LAB", "Warm", "Cold"])
+        self.assertEqual([row["loaded"] for row in rows], [True, False, False, False])
+        self.assertEqual(rows[1]["name"], "Foo Fine")
+        self.assertNotIn("loaded", warm.state[0][1])
+
+    def test_stale_or_never_scanned_is_unknown_not_missing(self):
+        old = tier("Warm", [model("y.gguf")], age=dashboard.EXPIRY + 1)
+        never = tier("Cold", age=None)
+        rows = dashboard.combine([model("x.gguf")], [old, never])
+        self.assertEqual([list(row["locations"].values()) for row in rows],
+                         [[True, None, None], [False, None, None]])
+
+    def test_failed_scan_is_unknown_and_recovers(self):
+        warm = tier("Warm", [model("x.gguf")])
+        with patch.object(dashboard, "scan_nfs", side_effect=OSError("gone")):
+            with self.assertLogs(level="WARNING") as logs:
+                self.assertFalse(warm.poll())
+                self.assertFalse(warm.poll())
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(warm.current(), ([model("x.gguf")], False))
+        with patch.object(dashboard, "scan_nfs", return_value=[]):
+            self.assertTrue(warm.poll())
+        self.assertEqual(warm.current(), ([], True))
+
+    def test_hanging_scan_does_not_block_requests(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def hang(root):
+            entered.set()
+            release.wait(10)
+            return []
+
+        warm = tier("Warm", age=None)
+        with (patch.object(dashboard, "scan_nfs", side_effect=hang) as scanner,
+              patch.object(dashboard, "scan", return_value=inventory()),
+              patch.object(dashboard, "running", return_value=(set(), set(), False)),
+              patch.object(dashboard, "TIERS", [warm])):
+            thread = threading.Thread(target=warm.poll)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                for _ in range(2):
+                    rows = dashboard.snapshot()["models"]
+                    self.assertTrue(all(row["locations"]["Warm"] is None for row in rows))
+                self.assertFalse(release.is_set())
+                self.assertEqual(scanner.call_count, 1)
+            finally:
+                release.set()
+                thread.join()
+            self.assertIs(dashboard.snapshot()["models"][0]["locations"]["Warm"], False)
+
+    def test_poll_only_on_demand_and_throttle_repeated_requests(self):
+        warm = tier("Warm")
+        self.assertFalse(warm.requested.is_set())
+        warm.current()
+        self.assertTrue(warm.requested.is_set())
+        with (patch.object(warm.requested, "wait", side_effect=[True, True, True, False]),
+              patch.object(warm, "poll") as poll,
+              patch.object(dashboard.time, "monotonic",
+                           side_effect=[1, 2, 3, 3 + dashboard.POLL, 4 + dashboard.POLL])):
+            warm.run()
+        self.assertEqual(poll.call_count, 2)
+
+    def test_same_total_different_shard_sizes_do_not_match(self):
+        local = model("A-01.basalt", "A-02.basalt", size=5)
+        other = model("A-01.basalt", "A-02.basalt")
+        other["files"][1]["size"] = 9
+        rows = dashboard.combine([local], [tier("Warm", [other])])
+        self.assertEqual([row["locations"] for row in rows],
+                         [{"LAB": True, "Warm": False}, {"LAB": False, "Warm": True}])
+
+    def test_export_check(self):
+        root = Path("/mnt/nas/models")
+        line = "40 30 0:50 / {} rw,relatime shared:9 - {} {} rw,vers=4.2"
+        for point, kind, source, valid in [
+            ("/mnt/nas/models", "nfs4", "nas:/mnt/user/models", True),
+            ("/mnt/nas/models", "nfs4", "[fd00::1]:/mnt/user/models", True),
+            ("/mnt/nas", "nfs4", "nas:/tank", False),
+            ("/mnt/nas/models", "nfs4", "nas:/mnt/user/models-warm", False),
+            ("/mnt/nas/models", "nfs4", "nas:/tank/models", False),
+            ("/mnt/nas/models", "nfs", "nas:/mnt/user/models", False),
+            ("/mnt/nas/models", "autofs", "systemd-1", False),
+            ("/", "ext4", "/dev/sda1", False),
+        ]:
+            info = "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n" + line.format(point, kind, source) + "\n"
+            with self.subTest(point=point, kind=kind, source=source):
+                if valid:
+                    dashboard.check_export(info, "40", root)
+                else:
+                    with self.assertRaises(OSError):
+                        dashboard.check_export(info, "40", root)
+        with self.assertRaises(OSError):
+            dashboard.check_export(info, "41", root)
+
+    def test_remote_scan_omits_partial_sets_and_detects_a_lost_mount(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "Part-Q8_0-00001-of-00002.gguf").write_bytes(GGUF)
+            (root / "Full-Q8_0.gguf").write_bytes(GGUF)
+            (root / ".staging").mkdir()
+            (root / ".staging/Copy-Q8_0.gguf").write_bytes(GGUF)
+            with patch.object(dashboard, "check_export"):
+                self.assertEqual([row["name"] for row in dashboard.scan_nfs(root)], ["Full"])
+                with patch.object(dashboard, "mount_id", side_effect=["40", "41"]):
+                    with self.assertRaises(OSError):
+                        dashboard.scan_nfs(root)
+            with self.assertRaises(FileNotFoundError):
+                dashboard.scan_nfs(root / "absent")
 
 
 class RuntimeTest(unittest.TestCase):
