@@ -26,6 +26,21 @@ def tier(name, models=(), age=0):
 
 
 class TierTest(unittest.TestCase):
+    def test_dashboard_only_requests_warm(self):
+        self.assertEqual([(t.name, str(t.root)) for t in dashboard.TIERS],
+                         [("Warm", "/mnt/nas/models-warm")])
+        warm, = dashboard.TIERS
+        with (patch.object(warm, "requested", threading.Event()),
+              patch.object(warm, "state", ([], None)),
+              patch.object(dashboard, "scan", return_value=inventory()) as scan,
+              patch.object(dashboard, "running", return_value=(set(), set(), False))):
+            for _ in range(2):
+                warm.requested.clear()
+                rows = dashboard.snapshot()["models"]
+                self.assertTrue(warm.requested.is_set())
+                self.assertEqual(rows[0]["locations"], {"LAB": True, "Warm": None})
+            self.assertEqual([c.args[0] for c in scan.call_args_list], [dashboard.ROOT] * 2)
+
     def test_same_copies_count_once_and_remote_only_is_listed(self):
         local = [dict(model("x.gguf", name="Foo Fine"), loaded=True)]
         warm = tier("Warm", [model("x.gguf", name="Foo Fine"), model("y.gguf", name="Foo fine")])

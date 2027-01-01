@@ -107,7 +107,8 @@ class Tier:
         return models, scanned is not None and time.monotonic() - scanned < EXPIRY
 
 
-TIERS = [Tier("Warm", "/mnt/nas/models-warm"), Tier("Cold", "/mnt/nas/models")]
+# Opening Cold would trigger its automount and could wake all four HDDs.
+TIERS = [Tier("Warm", "/mnt/nas/models-warm")]
 
 
 def combine(local, tiers):
