@@ -9,6 +9,6 @@ Inventory requests check the optional Warm NFSv4 mount at most once per minute. 
 Cold holds the [model archive](https://labonsky.com/infrastructure/nas#model-archive). Dashboard requests never open the Cold mount, so they cannot trigger a Cold scan. Cold-only models and archive status are outside the live inventory.
 
 - Run `bash install.sh` as the regular lab user with sudo and Tailscale HTTPS enabled.
-- If an install fails or is interrupted, the installer tries to restore the previous files, service state and Serve route. Models are never touched. If rollback is incomplete, any root-only backup directory named under `/opt` holds only files still awaiting restoration. Restored files have already moved back, so the directory may be empty. After SIGKILL or power loss, look for `/opt/.models-cloud-lab.*`.
+- On an error or Ctrl-C, the installer tries to restore the previous files, service state and Serve route. Models are never touched. The installer copies originals before replacing them. Rollback moves restored files out of the root-only backup, which can be empty. After an incomplete rollback, SIGKILL or power loss, check both the installed files and `/opt/.models-cloud-lab.*`. A copy may be incomplete or its original still in place.
 - Run `python3 -m unittest` for offline tests.
 - [Installation, detection limits and rollback](https://labonsky.com/local-ai/model-library)
