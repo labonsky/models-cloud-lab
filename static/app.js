@@ -141,7 +141,7 @@ function locationCounts() {
   const rows = inventory.models;
   box.hidden = !rows.length;
   box.replaceChildren(node("span", "", "Available variants"));
-  for (const tier of ["LAB", "Warm", "Cold"]) {
+  for (const tier of Object.keys(rows[0]?.locations || {})) {
     const known = !stale && !rows.some(row => row.locations?.[tier] == null);
     const value = known ? rows.filter(row => row.locations[tier]).length : "?";
     const cell = node("span", known ? "" : "mc-unknown", tier + " ");
